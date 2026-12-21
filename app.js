@@ -13,10 +13,16 @@
   var PROJECT_STATUSES = [
     { id: 'not_started', label: 'No ha empezado', tone: 'neutral' },
     { id: 'proposal', label: 'En propuesta', tone: 'blue' },
+    { id: 'approved', label: 'Aprobado', tone: 'teal' },
     { id: 'running', label: 'En ejecución', tone: 'amber' },
-    { id: 'paused', label: 'En pausa', tone: 'red' },
-    { id: 'done', label: 'Listo', tone: 'green' }
+    { id: 'paused', label: 'En pausa', tone: 'slate' },
+    { id: 'done', label: 'Listo', tone: 'green' },
+    { id: 'lost', label: 'Caído', tone: 'red' }
   ];
+
+  /* Plata: aprobada (se ganó), por aprobar (en juego) o caída (no suma) */
+  var WON = { approved: 1, running: 1, paused: 1, done: 1 };
+  function bucketOf(p) { return p.status === 'lost' ? 'lost' : WON[p.status] ? 'won' : 'open'; }
 
   var TASK_STATUSES = [
     { id: 'pending', label: 'Pendiente', tone: 'neutral' },
@@ -24,15 +30,7 @@
     { id: 'done', label: 'Listo', tone: 'green' }
   ];
 
-  var DATE_PRESETS = [
-    { id: 'all', label: 'Cualquier fecha' },
-    { id: 'overdue', label: 'Pasadas sin terminar' },
-    { id: 'week', label: 'Esta semana' },
-    { id: 'month', label: 'Este mes' },
-    { id: 'next30', label: 'Próximos 30 días' },
-    { id: 'none', label: 'Sin fecha' },
-    { id: 'custom', label: 'Rango personalizado…' }
-  ];
+  var MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 
   var SORTS = [
     { id: 'manual', label: 'Orden manual' },
@@ -40,7 +38,7 @@
     { id: 'client', label: 'Cliente (A–Z)' },
     { id: 'budget', label: 'Valor del proyecto (mayor)' },
     { id: 'margin', label: 'Margen Fuse (mayor)' },
-    { id: 'due', label: 'Fecha del proyecto (más próxima)' },
+    { id: 'period', label: 'Mes del proyecto' },
     { id: 'updated', label: 'Última actualización' }
   ];
 
@@ -104,46 +102,44 @@
     return { cls: '', text: 'En ' + n + ' días' };
   }
 
-  function dateRange() {
-    var f = ui.dateFilter, t = todayISO(), d = new Date();
-    switch (f.preset) {
-      case 'overdue': return { to: addDays(t, -1), pendingOnly: true };
-      case 'week': { var dow = (d.getDay() + 6) % 7; var mon = addDays(t, -dow); return { from: mon, to: addDays(mon, 6) }; }
-      case 'month': return { from: toISO(new Date(d.getFullYear(), d.getMonth(), 1)), to: toISO(new Date(d.getFullYear(), d.getMonth() + 1, 0)) };
-      case 'next30': return { from: t, to: addDays(t, 30) };
-      case 'none': return { none: true };
-      case 'custom': return { from: validISO(f.from) ? f.from : null, to: validISO(f.to) ? f.to : null };
-      default: return null;
-    }
+  /* Mes del proyecto: se guarda como 'AAAA-MM' */
+  function validPeriod(s) { return typeof s === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(s); }
+  function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+  function fmtPeriod(per, short) {
+    if (!validPeriod(per)) return '';
+    var name = MONTHS[+per.slice(5, 7) - 1];
+    return cap(short ? name.slice(0, 3) : name) + ' ' + per.slice(0, 4);
   }
+  function thisPeriod() { var d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1); }
 
-  function dateMatches(iso, done, r) {
-    if (!r) return true;
-    if (r.none) return !iso;
-    if (!iso) return false;
-    if (r.pendingOnly && done) return false;
-    if (r.from && iso < r.from) return false;
-    if (r.to && iso > r.to) return false;
+  function periodFilterActive() { return ui.period.year !== 'all' || ui.period.month !== 'all'; }
+
+  function periodMatch(p) {
+    var f = ui.period;
+    if (f.year === 'none') return !p.period;
+    if (f.year === 'all' && f.month === 'all') return true;
+    if (!p.period) return false;
+    if (f.year !== 'all' && p.period.slice(0, 4) !== f.year) return false;
+    if (f.month !== 'all' && p.period.slice(5, 7) !== f.month) return false;
     return true;
   }
 
-  /* Un proyecto entra al filtro si su fecha o la de alguna de sus tareas está en el rango */
-  function projectDateMatch(p, r) {
-    if (!r) return true;
-    if (r.none) return !p.dueDate;
-    if (dateMatches(p.dueDate, p.status === 'done', r)) return true;
-    return p.tasks.some(function (t) { return dateMatches(t.dueDate, t.status === 'done', r); });
+  function periodFilterLabel() {
+    var f = ui.period;
+    if (f.year === 'none') return 'Sin mes asignado';
+    var m = f.month !== 'all' ? cap(MONTHS[+f.month - 1]) : '';
+    if (m && f.year !== 'all') return m + ' ' + f.year;
+    if (m) return m + ' (todos los años)';
+    if (f.year !== 'all') return 'Año ' + f.year;
+    return 'Todos los meses';
   }
 
-  function dateFilterActive() { return ui.dateFilter.preset !== 'all' && !!dateRange(); }
-
-  function dateFilterLabel() {
-    var f = ui.dateFilter;
-    if (f.preset !== 'custom') return statusById(DATE_PRESETS, f.preset).label;
-    if (f.from && f.to) return fmtDay(f.from) + ' – ' + fmtDay(f.to);
-    if (f.from) return 'Desde ' + fmtDay(f.from);
-    if (f.to) return 'Hasta ' + fmtDay(f.to);
-    return 'Rango personalizado';
+  function yearOptions() {
+    var y = new Date().getFullYear(), set = {};
+    set[y - 1] = 1; set[y] = 1; set[y + 1] = 1;
+    state.projects.forEach(function (p) { if (p.period) set[p.period.slice(0, 4)] = 1; });
+    if (ui.period.year !== 'all' && ui.period.year !== 'none') set[ui.period.year] = 1;
+    return Object.keys(set).sort();
   }
 
   /* Acepta "190000000", "190.000.000", "$190.000.000", "190 millones", "190M", "1,5 mil millones", "500 mil". */
@@ -208,6 +204,7 @@
     chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
     chevronDown: '<path d="m6 9 6 6 6-6"/>',
     chevronRight: '<path d="m9 6 6 6-6 6"/>',
+    chevronLeft: '<path d="m15 6-6 6 6 6"/>',
     x: '<path d="M18 6 6 18M6 6l12 12"/>',
     grip: '<circle cx="9" cy="6" r="1"/><circle cx="15" cy="6" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="18" r="1"/><circle cx="15" cy="18" r="1"/>',
     download: '<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>',
@@ -241,7 +238,7 @@
       marginPct: fields.marginPct == null ? null : fields.marginPct,
       nextStep: fields.nextStep || '',
       notes: fields.notes || '',
-      dueDate: fields.dueDate || null,
+      period: fields.period || null,
       tasks: (fields.tasks || []).map(function (t) { return makeTask(t.title, t.status, t.dueDate); }),
       order: fields.order || 0,
       createdAt: now,
@@ -256,7 +253,7 @@
   function seed() {
     var list = [
       makeProject({
-        name: 'Caravanas', client: 'Friko', status: 'running', dueDate: '2026-12-05',
+        name: 'Caravanas', client: 'Friko', status: 'running', period: '2026-12',
         nextStep: 'Ejecutar la última caravana, programada para el 5 de diciembre.',
         tasks: [{ title: 'Ejecutar la última caravana (5 de diciembre)', status: 'progress', dueDate: '2026-12-05' }]
       }),
@@ -278,17 +275,20 @@
       })
     ];
     list.forEach(function (p, i) { p.order = i; });
-    return { version: 2, projects: list };
+    return { version: 3, projects: list };
   }
 
   /* Datos guardados con versiones anteriores: agrega campos nuevos sin perder nada */
   function migrate(s) {
     s.projects.forEach(function (p) {
-      if (!validISO(p.dueDate)) p.dueDate = null;
+      if ((s.version || 1) < 2 && p.name === 'Caravanas' && !p.dueDate && !p.period) p.dueDate = '2026-12-05';
+      /* v3: la fecha exacta del proyecto pasa a ser un mes */
+      if (!validPeriod(p.period)) p.period = validISO(p.dueDate) ? p.dueDate.slice(0, 7) : null;
+      delete p.dueDate;
+      if (!statusById(PROJECT_STATUSES, p.status) || statusById(PROJECT_STATUSES, p.status).id !== p.status) p.status = 'not_started';
       p.tasks.forEach(function (t) { if (!validISO(t.dueDate)) t.dueDate = null; });
-      if ((s.version || 1) < 2 && p.name === 'Caravanas' && !p.dueDate) p.dueDate = '2026-12-05';
     });
-    s.version = 2;
+    s.version = 3;
     return s;
   }
 
@@ -321,7 +321,7 @@
   }
 
   function loadUi() {
-    var d = { view: 'board', sort: 'manual', grouped: true, collapsed: {}, statusFilter: 'all', dateFilter: { preset: 'all', from: '', to: '' } };
+    var d = { view: 'board', sort: 'manual', grouped: true, collapsed: {}, statusFilter: 'all', period: { year: 'all', month: 'all' } };
     try {
       var raw = localStorage.getItem(UI_KEY);
       if (raw) {
@@ -335,14 +335,14 @@
   function saveUi() {
     try {
       localStorage.setItem(UI_KEY, JSON.stringify({
-        view: ui.view, sort: ui.sort, grouped: ui.grouped, collapsed: ui.collapsed, statusFilter: ui.statusFilter, dateFilter: ui.dateFilter
+        view: ui.view, sort: ui.sort, grouped: ui.grouped, collapsed: ui.collapsed, statusFilter: ui.statusFilter, period: ui.period
       }));
     } catch (e) {}
   }
 
   var state = load();
   var ui = loadUi();
-  if (!ui.dateFilter || !statusById(DATE_PRESETS, ui.dateFilter.preset) || statusById(DATE_PRESETS, ui.dateFilter.preset).id !== ui.dateFilter.preset) ui.dateFilter = { preset: 'all', from: '', to: '' };
+  if (!ui.period || typeof ui.period.year !== 'string' || typeof ui.period.month !== 'string') ui.period = { year: 'all', month: 'all' };
   ui.query = '';
   ui.selectedId = null;
   ui.taskFilter = 'all';
@@ -363,10 +363,9 @@
 
   function visibleProjects() {
     var q = normalize(ui.query);
-    var r = dateRange();
     var list = state.projects.filter(function (p) {
       if (ui.statusFilter !== 'all' && p.status !== ui.statusFilter) return false;
-      if (!projectDateMatch(p, r)) return false;
+      if (!periodMatch(p)) return false;
       if (!q) return true;
       return normalize(p.name + ' ' + p.client + ' ' + p.nextStep).indexOf(q) !== -1;
     });
@@ -377,17 +376,30 @@
       budget: function (a, b) { return (b.budget == null ? -1 : b.budget) - (a.budget == null ? -1 : a.budget); },
       margin: function (a, b) { var ma = marginOf(a), mb = marginOf(b); return (mb == null ? -1 : mb) - (ma == null ? -1 : ma); },
       updated: function (a, b) { return b.updatedAt - a.updatedAt; },
-      due: function (a, b) { return (a.dueDate || '9999') < (b.dueDate || '9999') ? -1 : (a.dueDate || '9999') > (b.dueDate || '9999') ? 1 : a.order - b.order; }
+      period: function (a, b) { return (a.period || '9999') < (b.period || '9999') ? -1 : (a.period || '9999') > (b.period || '9999') ? 1 : a.order - b.order; }
     }[ui.sort] || function (a, b) { return a.order - b.order; };
     return list.slice().sort(cmp);
   }
 
+  /* budget/margin no cuentan lo caído; raw* sí (para el total de cada grupo) */
   function totals(list) {
-    var t = { count: list.length, budget: 0, margin: 0, budgetKnown: 0, marginKnown: 0, tasks: 0, tasksDone: 0, tasksProgress: 0 };
+    var t = { count: list.length, budget: 0, margin: 0, budgetKnown: 0, marginKnown: 0, tasks: 0, tasksDone: 0, tasksProgress: 0,
+      rawBudget: 0, rawBudgetKnown: 0, rawMargin: 0, rawMarginKnown: 0,
+      won: 0, open: 0, lost: 0, wonMargin: 0, openMargin: 0, sown: 0,
+      wonCount: 0, openCount: 0, lostCount: 0 };
     list.forEach(function (p) {
-      if (p.budget != null) { t.budget += p.budget; t.budgetKnown++; }
-      var m = marginOf(p);
-      if (m != null) { t.margin += m; t.marginKnown++; }
+      var b = bucketOf(p), m = marginOf(p);
+      t[b + 'Count']++;
+      if (p.budget != null) {
+        t.rawBudget += p.budget; t.rawBudgetKnown++; t.sown += p.budget; t[b] += p.budget;
+        if (b !== 'lost') { t.budget += p.budget; t.budgetKnown++; }
+      }
+      if (m != null) {
+        t.rawMargin += m; t.rawMarginKnown++;
+        if (b === 'won') t.wonMargin += m;
+        if (b === 'open') t.openMargin += m;
+        if (b !== 'lost') { t.margin += m; t.marginKnown++; }
+      }
       var c = taskCounts(p);
       t.tasks += c.total; t.tasksDone += c.done; t.tasksProgress += c.progress;
     });
@@ -428,8 +440,9 @@
         '</nav>' +
         '<button type="button" class="btn btn-primary btn-block" data-action="new-project">' + icon('plus') + 'Nuevo proyecto <kbd class="kbd">N</kbd></button>' +
         (t.count ? '<div class="side-pulse">' +
-          '<div class="side-pulse-row"><span class="side-pulse-label">Valor proyectos</span><span class="side-pulse-value">' + (t.budgetKnown ? esc(moneyShort(t.budget)) : '—') + '</span></div>' +
-          '<div class="side-pulse-row"><span class="side-pulse-label">Margen Fuse</span><span class="side-pulse-value">' + (t.marginKnown ? esc(moneyShort(t.margin)) : '—') + '</span></div>' +
+          '<div class="side-pulse-row"><span class="side-pulse-label">Aprobado</span><span class="side-pulse-value">' + (t.won ? esc(moneyShort(t.won)) : '—') + '</span></div>' +
+          '<div class="side-pulse-row"><span class="side-pulse-label">Por aprobar</span><span class="side-pulse-value">' + (t.open ? esc(moneyShort(t.open)) : '—') + '</span></div>' +
+          '<div class="side-pulse-row"><span class="side-pulse-label">Caído</span><span class="side-pulse-value is-lost">' + (t.lost ? esc(moneyShort(t.lost)) : '—') + '</span></div>' +
           statusDist(state.projects) +
         '</div>' : '') +
         '<div class="side-section">' +
@@ -488,7 +501,7 @@
           chip('all', 'Todos') + PROJECT_STATUSES.map(function (s) { return chip(s.id, s.label, s.tone); }).join('') +
         '</div>' +
         '<div class="toolbar-right">' +
-          dateControl() +
+          periodControl() +
           '<label class="select">' + icon('sort') +
             '<select data-field="sort" aria-label="Ordenar">' + SORTS.map(function (s) {
               return '<option value="' + s.id + '"' + (ui.sort === s.id ? ' selected' : '') + '>' + s.label + '</option>';
@@ -506,7 +519,7 @@
       '</div>';
     }
     if (!list.length) {
-      return head + '<div class="empty"><h2>Sin resultados</h2><p>Ningún proyecto coincide con la búsqueda o los filtros' + (dateFilterActive() ? ' (fecha: ' + esc(dateFilterLabel().toLowerCase()) + ')' : '') + '.</p>' +
+      return head + '<div class="empty"><h2>Sin resultados</h2><p>Ningún proyecto coincide con la búsqueda o los filtros' + (periodFilterActive() ? ' (mes: ' + esc(periodFilterLabel().toLowerCase()) + ')' : '') + '.</p>' +
         '<button type="button" class="btn" data-action="clear-filters">Limpiar filtros</button></div>';
     }
 
@@ -514,7 +527,7 @@
     if (ui.grouped) {
       body = PROJECT_STATUSES.map(function (s) {
         var items = list.filter(function (p) { return p.status === s.id; });
-        if (!items.length && (ui.query || ui.statusFilter !== 'all' || dateFilterActive())) return '';
+        if (!items.length && (ui.query || ui.statusFilter !== 'all' || periodFilterActive())) return '';
         return group(s, items);
       }).join('');
     } else {
@@ -523,19 +536,32 @@
     return head + '<div class="board-scroll"><div class="board">' + colHeader() + body + '</div></div>';
   }
 
-  function dateControl() {
-    var f = ui.dateFilter;
-    return '<div class="date-filter' + (dateFilterActive() ? ' is-on' : '') + '">' +
+  function periodControl() {
+    var f = ui.period;
+    return '<div class="date-filter' + (periodFilterActive() ? ' is-on' : '') + '">' +
       '<label class="select">' + icon('calendar') +
-        '<select data-field="datePreset" aria-label="Filtrar por fecha">' + DATE_PRESETS.map(function (d) {
-          return '<option value="' + d.id + '"' + (f.preset === d.id ? ' selected' : '') + '>' + d.label + '</option>';
-        }).join('') + '</select>' +
+        '<select data-field="periodYear" aria-label="Filtrar por año">' +
+          '<option value="all"' + (f.year === 'all' ? ' selected' : '') + '>Todos los años</option>' +
+          yearOptions().map(function (y) { return '<option value="' + y + '"' + (f.year === y ? ' selected' : '') + '>' + y + '</option>'; }).join('') +
+          '<option value="none"' + (f.year === 'none' ? ' selected' : '') + '>Sin mes asignado</option>' +
+        '</select>' +
       '</label>' +
-      (f.preset === 'custom' ?
-        '<label class="date-range"><span>Desde</span><input type="date" data-key="date-from" data-field="dateFrom" value="' + esc(f.from) + '" aria-label="Desde"></label>' +
-        '<label class="date-range"><span>Hasta</span><input type="date" data-key="date-to" data-field="dateTo" value="' + esc(f.to) + '" aria-label="Hasta"></label>' : '') +
-      (f.preset !== 'all' ? '<button type="button" class="btn btn-ghost btn-icon btn-xs" data-action="clear-date" aria-label="Quitar filtro de fecha">' + icon('x') + '</button>' : '') +
+      (f.year !== 'none' ? '<label class="select select-plain">' +
+        '<select data-field="periodMonth" aria-label="Filtrar por mes">' +
+          '<option value="all"' + (f.month === 'all' ? ' selected' : '') + '>Todos los meses</option>' +
+          MONTHS.map(function (m, i) { var v = pad(i + 1); return '<option value="' + v + '"' + (f.month === v ? ' selected' : '') + '>' + cap(m) + '</option>'; }).join('') +
+        '</select></label>' : '') +
+      (periodFilterActive() ? '<button type="button" class="btn btn-ghost btn-icon btn-xs" data-action="clear-date" aria-label="Quitar filtro de mes">' + icon('x') + '</button>' : '') +
     '</div>';
+  }
+
+  /* Botón "Dic 2026" que abre el selector de mes */
+  function periodPick(p, key, big) {
+    var per = p.period;
+    return '<span class="date-pick' + (per ? '' : ' is-empty') + (big ? ' is-field' : '') + '">' +
+      '<button type="button" class="date-btn" data-action="period-menu" data-id="' + p.id + '" data-key="' + key + '" aria-haspopup="dialog" aria-label="Mes del proyecto: ' + esc(per ? fmtPeriod(per) : 'sin asignar') + '. Cambiar">' +
+        icon('calendar') + '<span class="date-text">' + (per ? esc(fmtPeriod(per, !big)) : 'Sin mes') + '</span></button>' +
+    '</span>';
   }
 
   /* Fecha legible ("5 dic") que abre el calendario nativo; el input real queda oculto debajo */
@@ -549,16 +575,14 @@
     '</span>';
   }
 
-  function dueInput(p, key) {
-    return datePick(p.dueDate, p.status === 'done', 'data-field="dueDate" data-id="' + p.id + '"', 'Fecha del proyecto', key);
-  }
 
   function boardSub(list) {
     var t = totals(list);
     var parts = [list.length + ' ' + (list.length === 1 ? 'proyecto' : 'proyectos') + (list.length !== state.projects.length ? ' de ' + state.projects.length : '')];
-    if (t.budgetKnown) parts.push('<span class="strong">' + money(t.budget) + '</span> en valor de proyectos');
-    if (t.marginKnown) parts.push('<span class="strong">' + money(t.margin) + '</span> de margen Fuse');
-    if (!t.budgetKnown) parts.push('Haz clic en cualquier celda para editarla');
+    if (t.won) parts.push('<span class="strong">' + money(t.won) + '</span> aprobado');
+    if (t.open) parts.push('<span class="strong">' + money(t.open) + '</span> por aprobar');
+    if (t.lost) parts.push('<span class="strong is-lost">' + money(t.lost) + '</span> caído (no suma)');
+    if (!t.sown) parts.push('Haz clic en cualquier celda para editarla');
     return parts.join(' · ');
   }
 
@@ -570,7 +594,7 @@
 
   function colHeader() {
     return '<div class="row row-head" role="row">' +
-      '<span></span><span>Proyecto</span><span>Cliente</span><span>Estado</span><span>Fecha</span><span class="num">Valor del proyecto</span>' +
+      '<span></span><span>Proyecto</span><span>Cliente</span><span>Estado</span><span>Mes</span><span class="num">Valor del proyecto</span>' +
       '<span class="num">% Margen</span><span class="num">Margen Fuse</span><span>Tareas</span><span>Próximo paso</span><span></span></div>';
   }
 
@@ -585,19 +609,24 @@
         icon(collapsed ? 'chevronRight' : 'chevronDown', 'chev') +
         '<span class="group-title">' + esc(title) + '</span>' +
         '<span class="group-count">' + items.length + ' ' + (items.length === 1 ? 'proyecto' : 'proyectos') + '</span>' +
-        (collapsed && t.budgetKnown ? '<span class="group-mini">' + money(t.budget) + '</span>' : '') +
+        (collapsed && t.rawBudgetKnown ? '<span class="group-mini' + (key === 'lost' ? ' is-lost' : '') + '">' + money(s ? t.rawBudget : t.budget) + '</span>' : '') +
       '</button>';
     if (!collapsed) {
       out += '<div class="group-body" data-drop-group="' + key + '">' +
         items.map(row).join('') +
         '<div class="row row-add"><span></span><button type="button" class="add-inline" data-action="new-project" data-status="' + (s ? s.id : '') + '">' + icon('plus') + 'Agregar proyecto</button></div>' +
-        (items.length ? '<div class="row row-sum" aria-label="Totales del grupo">' +
-          '<span></span><span class="muted small">Total</span><span></span><span></span><span></span>' +
-          '<span class="num strong">' + (t.budgetKnown ? money(t.budget) : '<span class="muted">—</span>') + '</span>' +
-          '<span class="num muted small">' + (t.budgetKnown && t.marginKnown ? pct(Math.round(t.margin / t.budget * 1000) / 10) : '') + '</span>' +
-          '<span class="num strong">' + (t.marginKnown ? money(t.margin) : '<span class="muted">—</span>') + '</span>' +
+        (items.length ? (function () {
+          /* Cada grupo suma lo suyo; la vista sin agrupar no cuenta lo caído */
+          var gb = s ? t.rawBudget : t.budget, gbk = s ? t.rawBudgetKnown : t.budgetKnown;
+          var gm = s ? t.rawMargin : t.margin, gmk = s ? t.rawMarginKnown : t.marginKnown;
+          var lostRow = key === 'lost';
+          return '<div class="row row-sum' + (lostRow ? ' is-lost' : '') + '" aria-label="Totales del grupo">' +
+          '<span></span><span class="muted small">' + (lostRow ? 'Total caído · no suma' : (s ? 'Total' : 'Total (sin caídos)')) + '</span><span></span><span></span><span></span>' +
+          '<span class="num strong">' + (gbk ? money(gb) : '<span class="muted">—</span>') + '</span>' +
+          '<span class="num muted small">' + (gbk && gmk && gb ? pct(Math.round(gm / gb * 1000) / 10) : '') + '</span>' +
+          '<span class="num strong">' + (gmk ? money(gm) : '<span class="muted">—</span>') + '</span>' +
           '<span class="muted small">' + (t.tasks ? t.tasksDone + '/' + t.tasks + ' listas' : '') + '</span><span></span><span></span>' +
-        '</div>' : '') +
+        '</div>'; })() : '') +
       '</div>';
     }
     return out + '</section>';
@@ -606,13 +635,13 @@
   function row(p) {
     var m = marginOf(p);
     var manual = ui.sort === 'manual';
-    return '<div class="row row-item' + (ui.selectedId === p.id ? ' is-selected' : '') + '" data-id="' + p.id + '" data-row>' +
+    return '<div class="row row-item' + (ui.selectedId === p.id ? ' is-selected' : '') + (p.status === 'lost' ? ' is-lost-row' : '') + '" data-id="' + p.id + '" data-row>' +
       '<span class="cell-grip c-grip">' + (manual ? '<span class="grip" data-grip title="Arrastra para reordenar" aria-hidden="true">' + icon('grip') + '</span>' : '') + '</span>' +
       '<span class="cell-name c-name"><input class="cell-input strong" data-key="name-' + p.id + '" data-field="name" data-id="' + p.id + '" value="' + esc(p.name) + '" placeholder="Nombre del proyecto" aria-label="Nombre del proyecto">' +
         '<button type="button" class="open-btn" data-action="open-project" data-id="' + p.id + '" aria-label="Abrir ' + esc(p.name || 'proyecto') + '">' + icon('open') + '<span>Abrir</span></button></span>' +
       '<span class="c-client" data-label="Cliente"><input class="cell-input" data-key="client-' + p.id + '" data-field="client" data-id="' + p.id + '" value="' + esc(p.client) + '" placeholder="Cliente" aria-label="Cliente" list="client-list"></span>' +
       '<span class="cell-status c-status">' + statusPill('project', p.status, 'data-id="' + p.id + '"') + '</span>' +
-      '<span class="c-due" data-label="Fecha">' + dueInput(p, 'due-' + p.id) + '</span>' +
+      '<span class="c-due" data-label="Mes">' + periodPick(p, 'per-' + p.id) + '</span>' +
       '<span class="num c-budget" data-label="Valor del proyecto"><input class="cell-input num" data-key="budget-' + p.id + '" data-field="budget" data-id="' + p.id + '" value="' + esc(money(p.budget)) + '" placeholder="Por definir" aria-label="Valor del proyecto" inputmode="decimal"></span>' +
       '<span class="num c-pct" data-label="% Margen"><input class="cell-input num" data-key="pct-' + p.id + '" data-field="marginPct" data-id="' + p.id + '" value="' + esc(pct(p.marginPct)) + '" placeholder="—" aria-label="Porcentaje de margen" inputmode="decimal"></span>' +
       '<span class="num cell-margin c-margin" data-label="Margen Fuse">' + (m == null ? '<span class="muted">Por definir</span>' : '<span class="strong">' + money(m) + '</span>') + '</span>' +
@@ -625,31 +654,46 @@
   /* ---------- Resumen general ---------- */
 
   function overviewView() {
-    var dr = dateRange();
-    var all = state.projects.filter(function (p) { return projectDateMatch(p, dr); });
+    var all = state.projects.filter(periodMatch);
     var t = totals(all);
-    var active = all.filter(function (p) { return p.status === 'running' || p.status === 'proposal'; }).length;
-    var avgPct = t.budget && t.marginKnown ? Math.round(t.margin / sumBudgetWithMargin(all) * 1000) / 10 : null;
-    var pending = all.length - t.budgetKnown;
+    var decided = t.won + t.lost;
+    var rate = decided ? Math.round(t.won / decided * 100) : null;
+    var noValue = all.length - t.rawBudgetKnown;
 
     var head = '<header class="page-head"><div><h1>Resumen general</h1><p class="sub cap">' + esc(longDateFmt.format(new Date())) +
-      (dateFilterActive() ? ' · Filtrado por fecha: ' + esc(dateFilterLabel().toLowerCase()) : '') + '</p></div>' + dateControl() + '</header>';
+      (periodFilterActive() ? ' · Mostrando: ' + esc(periodFilterLabel().toLowerCase()) : '') + '</p></div>' + periodControl() + '</header>';
 
     if (state.projects.length && !all.length) {
-      return head + '<div class="empty"><h2>Sin proyectos en estas fechas</h2><p>Ningún proyecto ni tarea tiene fecha dentro de «' + esc(dateFilterLabel()) + '».</p>' +
-        '<button type="button" class="btn" data-action="clear-date">Ver todas las fechas</button></div>';
+      return head + '<div class="empty"><h2>Sin proyectos en ese mes</h2><p>Ningún proyecto está asignado a «' + esc(periodFilterLabel()) + '».</p>' +
+        '<button type="button" class="btn" data-action="clear-date">Ver todos los meses</button></div>';
     }
     if (!all.length) {
-      return head + '<div class="empty"><h2>Nada que resumir todavía</h2><p>Cuando crees proyectos, aquí verás el valor y el margen sumados.</p>' +
+      return head + '<div class="empty"><h2>Nada que resumir todavía</h2><p>Cuando crees proyectos, aquí verás lo sembrado, lo aprobado y lo caído.</p>' +
         '<button type="button" class="btn btn-primary" data-action="new-project">' + icon('plus') + 'Nuevo proyecto</button></div>';
     }
 
-    var figures = '<div class="figures">' +
-      figure('Proyectos', String(all.length), active + (active === 1 ? ' activo' : ' activos') + ' (en propuesta o ejecución)') +
-      figure('Valor total de proyectos', t.budgetKnown ? moneyShort(t.budget) : 'Por definir', t.budgetKnown ? money(t.budget) + (pending ? ' · ' + pending + ' por definir' : '') : 'Ningún proyecto tiene valor') +
-      figure('Margen Fuse total', t.marginKnown ? moneyShort(t.margin) : 'Por definir', t.marginKnown ? money(t.margin) + ' · ' + pct(avgPct) + ' promedio' : 'Define valor y % para calcularlo') +
-      figure('Tareas listas', t.tasks ? t.tasksDone + ' de ' + t.tasks : '0', t.tasks ? t.tasksProgress + ' en desarrollo · ' + (t.tasks - t.tasksDone - t.tasksProgress) + ' pendientes' : 'Sin tareas creadas') +
+    var cnt = function (n) { return n + (n === 1 ? ' proyecto' : ' proyectos'); };
+    var figures = '<div class="figures figures-5">' +
+      figure('Sembrado', t.sown ? moneyShort(t.sown) : '$0', cnt(all.length) + (noValue ? ' · ' + noValue + ' sin valor' : ''), '') +
+      figure('Aprobado', t.won ? moneyShort(t.won) : '$0', cnt(t.wonCount) + (rate != null ? ' · ' + rate + '% de lo decidido' : ''), 'won') +
+      figure('Por aprobar', t.open ? moneyShort(t.open) : '$0', cnt(t.openCount) + ' en juego', 'open') +
+      figure('Caído', t.lost ? moneyShort(t.lost) : '$0', cnt(t.lostCount) + ' · no suma en los totales', 'lost') +
+      figure('Margen Fuse aprobado', t.wonMargin ? moneyShort(t.wonMargin) : '$0', t.openMargin ? '+ ' + moneyShort(t.openMargin) + ' si se aprueba lo pendiente' : 'Margen de lo aprobado', '') +
     '</div>';
+
+    /* Embudo de plata: de lo sembrado, cuánto se aprobó, cuánto sigue en juego y cuánto se cayó */
+    var seg = function (v, cls, label) {
+      return v ? '<span class="funnel-seg ' + cls + '" style="flex:' + v + '" title="' + esc(label + ': ' + money(v)) + '"></span>' : '';
+    };
+    var pctOf = function (v) { return t.sown ? Math.round(v / t.sown * 100) + '%' : '—'; };
+    var funnel = t.sown ? '<section class="panel panel-wide funnel">' +
+      '<div class="funnel-head"><h2>¿Qué pasó con la plata sembrada?</h2><span class="muted small">' + esc(money(t.sown)) + ' en total</span></div>' +
+      '<div class="funnel-bar" role="img" aria-label="Aprobado ' + pctOf(t.won) + ', por aprobar ' + pctOf(t.open) + ', caído ' + pctOf(t.lost) + '">' +
+        seg(t.won, 'is-won', 'Aprobado') + seg(t.open, 'is-open', 'Por aprobar') + seg(t.lost, 'is-lost', 'Caído') +
+      '</div>' +
+      '<div class="funnel-legend">' +
+        legend('is-won', 'Aprobado', t.won, pctOf(t.won)) + legend('is-open', 'Por aprobar', t.open, pctOf(t.open)) + legend('is-lost', 'Caído', t.lost, pctOf(t.lost)) +
+      '</div></section>' : '';
 
     /* Por estado */
     var byStatus = PROJECT_STATUSES.map(function (s) {
@@ -659,10 +703,11 @@
     var dist = statusDist(all);
     var statusTable = '<table class="data"><thead><tr><th>Estado</th><th class="num">Proyectos</th><th class="num">Valor</th><th class="num">Margen Fuse</th></tr></thead><tbody>' +
       byStatus.map(function (g) {
-        return '<tr' + (g.items.length ? '' : ' class="is-zero"') + '><td><span class="dot tone-' + g.s.tone + '"></span>' + esc(g.s.label) + '</td>' +
+        var lost = g.s.id === 'lost';
+        return '<tr class="' + (g.items.length ? '' : 'is-zero') + (lost && g.items.length ? ' is-lost' : '') + '"><td><span class="dot tone-' + g.s.tone + '"></span>' + esc(g.s.label) + (lost ? ' <span class="muted small">(no suma)</span>' : '') + '</td>' +
           '<td class="num">' + g.items.length + '</td>' +
-          '<td class="num">' + (g.t.budgetKnown ? money(g.t.budget) : '<span class="muted">—</span>') + '</td>' +
-          '<td class="num">' + (g.t.marginKnown ? money(g.t.margin) : '<span class="muted">—</span>') + '</td></tr>';
+          '<td class="num">' + (g.t.rawBudgetKnown ? money(g.t.rawBudget) : '<span class="muted">—</span>') + '</td>' +
+          '<td class="num">' + (g.t.rawMarginKnown ? money(g.t.rawMargin) : '<span class="muted">—</span>') + '</td></tr>';
       }).join('') + '</tbody></table>';
 
     /* Por cliente */
@@ -671,20 +716,29 @@
       var k = p.client.trim() || 'Sin cliente';
       (clients[k] = clients[k] || []).push(p);
     });
+    var mc = function (v) { return v ? money(v) : '<span class="muted">—</span>'; };
     var clientRows = Object.keys(clients).sort(function (a, b) { return a.localeCompare(b, 'es'); }).map(function (k) {
       var ct = totals(clients[k]);
-      return '<tr><td class="strong">' + esc(k) + '</td><td class="num">' + clients[k].length + '</td>' +
-        '<td class="num">' + (ct.budgetKnown ? money(ct.budget) : '<span class="muted">Por definir</span>') + '</td>' +
-        '<td class="num">' + (ct.marginKnown ? money(ct.margin) : '<span class="muted">Por definir</span>') + '</td>' +
-        '<td class="num">' + (ct.tasks ? ct.tasksDone + '/' + ct.tasks : '<span class="muted">—</span>') + '</td></tr>';
+      return '<tr><td class="strong">' + esc(k) + '</td>' +
+        '<td class="num">' + mc(ct.won) + '</td><td class="num">' + mc(ct.open) + '</td><td class="num is-lost-cell">' + mc(ct.lost) + '</td><td class="num">' + mc(ct.wonMargin) + '</td></tr>';
     }).join('');
-    var clientTable = '<table class="data"><thead><tr><th>Cliente</th><th class="num">Proyectos</th><th class="num">Valor</th><th class="num">Margen Fuse</th><th class="num">Tareas</th></tr></thead><tbody>' + clientRows +
-      '</tbody><tfoot><tr><td>Total</td><td class="num">' + all.length + '</td><td class="num">' + (t.budgetKnown ? money(t.budget) : '—') + '</td><td class="num">' + (t.marginKnown ? money(t.margin) : '—') + '</td><td class="num">' + (t.tasks ? t.tasksDone + '/' + t.tasks : '—') + '</td></tr></tfoot></table>';
+    var clientTable = '<table class="data"><thead><tr><th>Cliente</th><th class="num">Aprobado</th><th class="num">Por aprobar</th><th class="num">Caído</th><th class="num">Margen aprobado</th></tr></thead><tbody>' + clientRows +
+      '</tbody><tfoot><tr><td>Total</td><td class="num">' + mc(t.won) + '</td><td class="num">' + mc(t.open) + '</td><td class="num is-lost-cell">' + mc(t.lost) + '</td><td class="num">' + mc(t.wonMargin) + '</td></tr></tfoot></table>';
+
+    /* Por mes */
+    var months = {};
+    all.forEach(function (p) { var k = p.period || 'none'; (months[k] = months[k] || []).push(p); });
+    var monthRows = Object.keys(months).sort().map(function (k) {
+      var mt = totals(months[k]);
+      return '<tr><td class="strong">' + (k === 'none' ? '<span class="muted">Sin mes</span>' : esc(fmtPeriod(k))) + '</td><td class="num">' + months[k].length + '</td>' +
+        '<td class="num">' + mc(mt.won) + '</td><td class="num">' + mc(mt.open) + '</td><td class="num is-lost-cell">' + mc(mt.lost) + '</td></tr>';
+    }).join('');
+    var monthTable = '<table class="data"><thead><tr><th>Mes</th><th class="num">Proyectos</th><th class="num">Aprobado</th><th class="num">Por aprobar</th><th class="num">Caído</th></tr></thead><tbody>' + monthRows + '</tbody></table>';
 
     /* Próximos pasos */
-    var steps = all.filter(function (p) { return p.status !== 'done'; }).sort(function (a, b) {
-      if (a.dueDate && b.dueDate) return a.dueDate < b.dueDate ? -1 : a.dueDate > b.dueDate ? 1 : a.order - b.order;
-      if (a.dueDate || b.dueDate) return a.dueDate ? -1 : 1;
+    var steps = all.filter(function (p) { return p.status !== 'done' && p.status !== 'lost'; }).sort(function (a, b) {
+      if (a.period && b.period) return a.period < b.period ? -1 : a.period > b.period ? 1 : a.order - b.order;
+      if (a.period || b.period) return a.period ? -1 : 1;
       return a.order - b.order;
     });
     var stepList = steps.length ? '<ul class="steps">' + steps.map(function (p) {
@@ -692,25 +746,31 @@
       return '<li><button type="button" class="step" data-action="open-project" data-id="' + p.id + '">' +
         '<span class="step-main"><span class="step-title"><span class="strong">' + esc(p.name || 'Sin nombre') + '</span><span class="muted"> · ' + esc(p.client || 'Sin cliente') + '</span></span>' +
         '<span class="step-text">' + (p.nextStep ? esc(p.nextStep) : '<span class="muted">Sin próximo paso definido</span>') + '</span></span>' +
-        '<span class="step-due ' + dueState(p.dueDate, false).cls + '">' + (p.dueDate ? icon('calendar') + '<span><span class="step-date">' + esc(fmtDay(p.dueDate)) + '</span><span class="step-rel">' + esc(dueState(p.dueDate, false).text) + '</span></span>' : '<span class="muted small">Sin fecha</span>') + '</span>' +
+        '<span class="step-due">' + (p.period ? icon('calendar') + '<span class="step-date">' + esc(fmtPeriod(p.period)) + '</span>' : '<span class="muted small">Sin mes</span>') + '</span>' +
         '<span class="tag tone-' + s.tone + '">' + esc(s.label) + '</span>' + icon('arrowRight', 'step-arrow') +
       '</button></li>';
-    }).join('') + '</ul>' : '<p class="muted">Todos los proyectos están listos.</p>';
+    }).join('') + '</ul>' : '<p class="muted">No hay proyectos abiertos.</p>';
 
     return head + figures +
-      '<div class="ov-grid">' +
+      '<div class="ov-grid">' + funnel +
         '<section class="panel"><h2>Por estado</h2>' + dist + statusTable + '</section>' +
-        '<section class="panel"><h2>Por cliente</h2>' + clientTable + '</section>' +
-        '<section class="panel panel-wide"><h2>Próximos pasos y fechas</h2>' + stepList + '</section>' +
+        '<section class="panel"><h2>Por mes</h2>' + monthTable + '</section>' +
+        '<section class="panel panel-wide"><h2>Por cliente</h2>' + clientTable + '</section>' +
+        '<section class="panel panel-wide"><h2>Próximos pasos</h2>' + stepList + '</section>' +
       '</div>';
+  }
+
+  function legend(cls, label, v, p) {
+    return '<div class="legend-item"><span class="legend-swatch ' + cls + '"></span><span class="legend-label">' + label + '</span>' +
+      '<span class="legend-value">' + (v ? esc(money(v)) : '$0') + '</span><span class="legend-pct">' + p + '</span></div>';
   }
 
   function sumBudgetWithMargin(list) {
     return list.reduce(function (acc, p) { return acc + (marginOf(p) != null ? p.budget : 0); }, 0) || 1;
   }
 
-  function figure(label, value, note) {
-    return '<div class="figure"><div class="figure-label">' + label + '</div><div class="figure-value">' + esc(value) + '</div><div class="figure-note">' + esc(note) + '</div></div>';
+  function figure(label, value, note, kind) {
+    return '<div class="figure' + (kind ? ' is-' + kind : '') + '"><div class="figure-label">' + (kind ? '<span class="legend-swatch is-' + kind + '"></span>' : '') + label + '</div><div class="figure-value">' + esc(value) + '</div><div class="figure-note">' + esc(note) + '</div></div>';
   }
 
   /* ---------- Panel de proyecto ---------- */
@@ -721,20 +781,17 @@
     var m = marginOf(p);
     var c = taskCounts(p);
     var s = statusById(PROJECT_STATUSES, p.status);
-    var dr = dateFilterActive() ? dateRange() : null;
-    var tasks = p.tasks.filter(function (t) {
-      return (ui.taskFilter === 'all' || t.status === ui.taskFilter) && dateMatches(t.dueDate, t.status === 'done', dr);
-    });
-    var pdue = dueState(p.dueDate, p.status === 'done');
+    var tasks = p.tasks.filter(function (t) { return ui.taskFilter === 'all' || t.status === ui.taskFilter; });
 
     var summary = [];
-    summary.push('<strong>' + esc(p.name || 'Este proyecto') + '</strong>' + (p.client ? ' de <strong>' + esc(p.client) + '</strong>' : '') + ' ' + ({ not_started: 'aún <strong>no ha empezado</strong>', proposal: 'está <strong>en propuesta</strong>', running: 'está <strong>en ejecución</strong>', paused: 'está <strong>en pausa</strong>', done: 'está <strong>listo</strong>' }[p.status] || '') + '.');
+    summary.push('<strong>' + esc(p.name || 'Este proyecto') + '</strong>' + (p.client ? ' de <strong>' + esc(p.client) + '</strong>' : '') + ' ' + ({ not_started: 'aún <strong>no ha empezado</strong>', proposal: 'está <strong>en propuesta</strong>', approved: 'está <strong>aprobado</strong>', running: 'está <strong>en ejecución</strong>', paused: 'está <strong>en pausa</strong>', done: 'está <strong>listo</strong>', lost: '<strong>se cayó</strong>' }[p.status] || '') + '.');
     if (p.budget != null) {
-      summary.push('Valor del proyecto de ' + money(p.budget) + (m != null ? ', con un margen Fuse de ' + money(m) + ' (' + pct(p.marginPct) + ').' : '; el margen está por definir.'));
+      summary.push('Valor del proyecto de ' + money(p.budget) + (m != null ? ', con un margen Fuse de ' + money(m) + ' (' + pct(p.marginPct) + ').' : '; el margen está por definir.') +
+        (p.status === 'lost' ? ' Como se cayó, no suma en los totales.' : ''));
     } else {
       summary.push('El valor del proyecto está por definir.');
     }
-    if (p.dueDate) summary.push('Fecha del proyecto: ' + esc(fmtDay(p.dueDate)) + (p.status !== 'done' ? ' (' + esc(pdue.text.toLowerCase()) + ').' : '.'));
+    if (p.period) summary.push('Es un proyecto de ' + esc(fmtPeriod(p.period).toLowerCase()) + '.');
     summary.push(c.total ? c.done + ' de ' + c.total + ' tareas listas' + (c.progress ? ', ' + c.progress + ' en desarrollo' : '') + '.' : 'Aún no tiene tareas.');
 
     return '<div class="scrim" data-action="close-panel"></div>' +
@@ -750,9 +807,7 @@
           '<input id="panel-name" class="title-input" data-key="p-name" data-field="name" data-id="' + p.id + '" value="' + esc(p.name) + '" placeholder="Nombre del proyecto" aria-label="Nombre del proyecto">' +
           '<div class="meta-row">' +
             '<label class="meta"><span class="meta-label">Cliente</span><input class="field" data-key="p-client" data-field="client" data-id="' + p.id + '" value="' + esc(p.client) + '" placeholder="Ej. Friko" list="client-list"></label>' +
-            '<label class="meta"><span class="meta-label">Fecha del proyecto</span>' +
-              '<input type="date" class="field date-field ' + pdue.cls + '" data-key="p-due" data-field="dueDate" data-id="' + p.id + '" value="' + esc(p.dueDate || '') + '">' +
-            '</label>' +
+            '<div class="meta"><span class="meta-label">Mes del proyecto</span>' + periodPick(p, 'p-per', true) + '</div>' +
             '<div class="meta"><span class="meta-label">Estado</span>' + statusPill('project', p.status, 'data-id="' + p.id + '"') + '</div>' +
           '</div>' +
 
@@ -776,10 +831,9 @@
             (c.total ? '<div class="chips chips-sm" role="group" aria-label="Filtrar tareas">' +
               taskChip('all', 'Todas', c.total) + TASK_STATUSES.map(function (ts) { return taskChip(ts.id, ts.label, c[ts.id], ts.tone); }).join('') +
             '</div>' : '') +
-            (c.total && dr ? '<p class="date-note">' + icon('calendar') + 'Mostrando tareas con fecha: <strong>' + esc(dateFilterLabel().toLowerCase()) + '</strong>' +
-              '<button type="button" class="link-btn" data-action="clear-date">Ver todas</button></p>' : '') +
+
             (c.total ? (tasks.length ? '<ul class="task-list">' + tasks.map(function (t) { return taskRow(p, t); }).join('') + '</ul>'
-              : '<p class="muted small task-empty">' + (dr ? 'No hay tareas con estos filtros.' : 'No hay tareas con este estado.') + '</p>')
+              : '<p class="muted small task-empty">No hay tareas con este estado.</p>')
               : '<p class="muted small task-empty">Divide el proyecto en tareas y marca cada una como pendiente, en desarrollo o lista.</p>') +
           '</section>' +
 
@@ -916,10 +970,6 @@
       if (v.trim() && pc == null) { toast('El margen debe ser un número entre 0 y 100.'); render(); return; }
       if (pc === p.marginPct) { el.value = pct(p.marginPct); return; }
       p.marginPct = pc;
-    } else if (field === 'dueDate') {
-      var dv = validISO(v) ? v : null;
-      if (dv === p.dueDate) return;
-      p.dueDate = dv;
     } else if (field === 'taskDue') {
       var tk = p.tasks.find(function (x) { return x.id === el.dataset.task; });
       var tv = validISO(v) ? v : null;
@@ -1056,6 +1106,61 @@
     });
   }
 
+  function openPeriodMenu(btn) {
+    closeMenu();
+    var p = getProject(btn.dataset.id);
+    if (!p) return;
+    var year = p.period ? +p.period.slice(0, 4) : new Date().getFullYear();
+    popRoot.innerHTML = '<div class="menu period-menu" role="dialog" aria-label="Elegir mes del proyecto"></div>';
+    var menu = popRoot.firstChild;
+    var now = thisPeriod();
+    function draw(focusSel) {
+      menu.innerHTML = '<div class="pm-head">' +
+          '<button type="button" class="pm-nav" data-y="-1" aria-label="Año anterior">' + icon('chevronLeft') + '</button>' +
+          '<span class="pm-year">' + year + '</span>' +
+          '<button type="button" class="pm-nav" data-y="1" aria-label="Año siguiente">' + icon('chevronRight') + '</button>' +
+        '</div><div class="pm-grid">' +
+        MONTHS.map(function (m, i) {
+          var v = year + '-' + pad(i + 1);
+          return '<button type="button" class="pm-month' + (p.period === v ? ' is-on' : '') + (now === v ? ' is-now' : '') + '" data-v="' + v + '" aria-pressed="' + (p.period === v) + '">' + cap(m.slice(0, 3)) + '</button>';
+        }).join('') + '</div>' +
+        (p.period ? '<button type="button" class="pm-clear" data-v="">Quitar mes</button>' : '');
+      var f = menu.querySelector(focusSel || '.pm-month.is-on') || menu.querySelector('.pm-month');
+      f.focus();
+    }
+    draw();
+    var r = btn.getBoundingClientRect();
+    var mw = 248;
+    menu.style.width = mw + 'px';
+    var top = r.bottom + 6, mh = menu.offsetHeight;
+    if (top + mh > window.innerHeight - 12) top = Math.max(12, r.top - mh - 6);
+    menu.style.left = Math.max(12, Math.min(r.left, window.innerWidth - mw - 12)) + 'px';
+    menu.style.top = top + 'px';
+    popAnchor = btn;
+    btn.setAttribute('aria-expanded', 'true');
+
+    menu.addEventListener('click', function (e) {
+      var nav = e.target.closest('.pm-nav');
+      if (nav) { year += +nav.dataset.y; draw('.pm-nav[data-y="' + nav.dataset.y + '"]'); return; }
+      var it = e.target.closest('[data-v]');
+      if (!it) return;
+      var v = it.dataset.v || null;
+      closeMenu();
+      if (v === p.period) return;
+      p.period = v;
+      touch(p);
+      commit();
+    });
+    menu.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); var a = popAnchor; closeMenu(); if (a) a.focus(); return; }
+      var months = Array.from(menu.querySelectorAll('.pm-month'));
+      var i = months.indexOf(document.activeElement);
+      if (i === -1) return;
+      var d = { ArrowRight: 1, ArrowLeft: -1, ArrowDown: 4, ArrowUp: -4 }[e.key];
+      if (d) { e.preventDefault(); var n = i + d; if (n >= 0 && n < 12) months[n].focus(); }
+    });
+  }
+
   function closeMenu() {
     if (popAnchor) popAnchor.removeAttribute('aria-expanded');
     popAnchor = null;
@@ -1109,7 +1214,7 @@
       case 'delete-project': deleteProject(a.dataset.id); break;
       case 'status-menu': if (popAnchor === a) closeMenu(); else openStatusMenu(a); break;
       case 'filter': ui.statusFilter = a.dataset.status; saveUi(); render(); break;
-      case 'clear-filters': ui.statusFilter = 'all'; ui.query = ''; ui.dateFilter = { preset: 'all', from: '', to: '' }; saveUi(); render(); break;
+      case 'clear-filters': ui.statusFilter = 'all'; ui.query = ''; ui.period = { year: 'all', month: 'all' }; saveUi(); render(); break;
       case 'pick-date': {
         var nat = a.parentNode.querySelector('.date-native');
         try { if (nat.showPicker) { nat.showPicker(); break; } } catch (err) {}
@@ -1121,7 +1226,8 @@
         n2.value = ''; setField(n2);
         break;
       }
-      case 'clear-date': ui.dateFilter = { preset: 'all', from: '', to: '' }; saveUi(); render(); break;
+      case 'clear-date': ui.period = { year: 'all', month: 'all' }; saveUi(); render(); break;
+      case 'period-menu': if (popAnchor === a) closeMenu(); else openPeriodMenu(a); break;
       case 'toggle-group': ui.grouped = !ui.grouped; saveUi(); render(); break;
       case 'collapse': ui.collapsed[a.dataset.group] = !ui.collapsed[a.dataset.group]; saveUi(); render(); break;
       case 'task-filter': ui.taskFilter = a.dataset.status; render(); break;
@@ -1160,16 +1266,11 @@
   appEl.addEventListener('change', function (e) {
     var el = e.target;
     if (el.dataset.field === 'sort') { ui.sort = el.value; saveUi(); render(); return; }
-    if (el.dataset.field === 'datePreset') {
-      ui.dateFilter = { preset: el.value, from: ui.dateFilter.from || '', to: ui.dateFilter.to || '' };
-      if (el.value === 'custom' && !ui.dateFilter.from && !ui.dateFilter.to) { ui.dateFilter.from = todayISO(); ui.dateFilter.to = addDays(todayISO(), 30); }
+    if (el.dataset.field === 'periodYear') {
+      ui.period = { year: el.value, month: el.value === 'none' ? 'all' : ui.period.month };
       saveUi(); render(); return;
     }
-    if (el.dataset.field === 'dateFrom' || el.dataset.field === 'dateTo') {
-      ui.dateFilter[el.dataset.field === 'dateFrom' ? 'from' : 'to'] = validISO(el.value) ? el.value : '';
-      saveUi(); render(); return;
-    }
-    if (el.dataset.field === 'query') return;
+    if (el.dataset.field === 'periodMonth') { ui.period.month = el.value; saveUi(); render(); return; }
     if (el.dataset.id && el.dataset.field) setField(el);
   });
 
