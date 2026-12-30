@@ -13,6 +13,8 @@
   var BACKUP_KEY = 'planner.backups';
   var RESCUE_KEY = 'planner.rescue';
   var DATA_VERSION = 3;
+  /* Con base de datos compartida, sync.js guarda en el servidor; sin ella, todo queda en este navegador */
+  var sync = document.documentElement.dataset.mode === 'shared' ? window.PlannerSync : null;
   var MAX_BACKUPS = 20;
 
   var PROJECT_STATUSES = [
@@ -223,6 +225,7 @@
     layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
     check: '<path d="m5 12 5 5 9-10"/>',
     arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    users: '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.2a6.5 6.5 0 0 1 3.5 5.8"/>',
     history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
     calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'
   };
@@ -307,6 +310,7 @@
   }
 
   function load() {
+    if (sync) return { version: DATA_VERSION, projects: [] };
     var raw = null;
     try {
       raw = localStorage.getItem(STORE_KEY);
@@ -352,11 +356,12 @@
     writeBackups(l.slice(0, MAX_BACKUPS));
   }
 
-  function backupNow(reason) { addBackup(JSON.stringify(state), reason); }
+  function backupNow(reason) { if (!sync) addBackup(JSON.stringify(state), reason); }
 
   var storageOk = true;
   var askedPersist = false;
   function save() {
+    if (sync) { sync.changed(); return; }
     /* Pide al navegador que no borre estos datos por su cuenta */
     if (!askedPersist && navigator.storage && navigator.storage.persist) {
       askedPersist = true;
@@ -495,6 +500,7 @@
         '<nav class="nav" aria-label="Vistas">' +
           navItem('board', 'board', 'Proyectos', t.count) +
           navItem('overview', 'chart', 'Resumen general') +
+          (sync && sync.isAdmin() ? navItem('users', 'users', 'Usuarios') : '') +
         '</nav>' +
         '<button type="button" class="btn btn-primary btn-block" data-action="new-project">' + icon('plus') + 'Nuevo proyecto <kbd class="kbd">N</kbd></button>' +
         (t.count ? '<div class="side-pulse">' +
@@ -516,8 +522,9 @@
             }).join('') : '<li class="muted small side-empty">Aún no hay proyectos.</li>') +
           '</ul>' +
         '</div>' +
+        (sync ? sync.footer() : '') +
         '<div class="side-footer">' +
-          '<button type="button" class="btn btn-ghost btn-sm side-backups" data-action="backups" aria-haspopup="dialog" aria-label="Copias automáticas" title="Ver y restaurar copias guardadas en este navegador">' + icon('history') + 'Copias automáticas</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm side-backups" data-action="backups" aria-haspopup="dialog" aria-label="Copias automáticas" title="' + (sync ? 'Ver copias diarias de todos los proyectos' : 'Ver y restaurar copias guardadas en este navegador') + '">' + icon('history') + 'Copias automáticas</button>' +
           '<button type="button" class="btn btn-ghost btn-icon" data-action="theme" aria-label="Cambiar tema claro u oscuro">' + icon(isDark() ? 'sun' : 'moon') + '</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="export" title="Descargar una copia de tus datos">' + icon('download') + 'Exportar</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="import" title="Cargar datos desde un archivo">' + icon('upload') + 'Importar</button>' +
@@ -925,6 +932,8 @@
   var appEl = document.getElementById('app');
 
   function render() {
+    if (sync && !sync.isReady()) return;
+    if (ui.selectedId && !getProject(ui.selectedId)) ui.selectedId = null;
     var active = document.activeElement;
     var key = active && active.dataset ? active.dataset.key : null;
     var selStart = null, selEnd = null;
@@ -937,7 +946,7 @@
     var clients = Array.from(new Set(state.projects.map(function (p) { return p.client.trim(); }).filter(Boolean))).sort();
 
     appEl.innerHTML = sidebar() +
-      '<main class="main">' + (ui.view === 'overview' ? overviewView() : boardView()) + '</main>' +
+      '<main class="main">' + (ui.view === 'overview' ? overviewView() : ui.view === 'users' && sync && sync.isAdmin() ? sync.usersView() : boardView()) + '</main>' +
       projectPanel() +
       '<datalist id="client-list">' + clients.map(function (c) { return '<option value="' + esc(c) + '">'; }).join('') + '</datalist>';
 
@@ -1091,6 +1100,7 @@
         var s = JSON.parse(reader.result);
         if (!validState(s)) throw new Error('formato');
         var prev = state;
+        if (sync) { importShared(migrate(s)); return; }
         backupNow('Antes de importar');
         state = migrate(s);
         ui.selectedId = null;
@@ -1102,6 +1112,29 @@
     };
     reader.readAsText(file);
   });
+
+  /* En el tablero compartido, importar agrega proyectos: nunca reemplaza los de los demás */
+  function importShared(s) {
+    function content(p) {
+      return JSON.stringify([p.name, p.client, p.status, p.budget, p.marginPct, p.nextStep, p.notes, p.period, p.tasks.map(function (t) { return [t.title, t.status, t.dueDate]; })]);
+    }
+    var known = {}, added = [], order = maxOrder();
+    state.projects.forEach(function (p) { known[p.id] = 1; known[content(p)] = 1; });
+    s.projects.forEach(function (p) {
+      if (known[p.id] || known[content(p)]) return;
+      var q = makeProject(p);
+      q.id = p.id; q.tasks = p.tasks; q.order = ++order;
+      q.createdAt = p.createdAt || q.createdAt;
+      known[content(p)] = 1;
+      state.projects.push(q); added.push(q.id);
+    });
+    commit();
+    var skipped = s.projects.length - added.length;
+    toast((added.length === 1 ? '1 proyecto agregado' : added.length + ' proyectos agregados') + (skipped ? '; ' + skipped + ' ya ' + (skipped === 1 ? 'estaba.' : 'estaban.') : '.'), added.length ? 'Deshacer' : null, function () {
+      state.projects = state.projects.filter(function (p) { return added.indexOf(p.id) === -1; });
+      commit();
+    });
+  }
 
   /* Tema */
 
@@ -1224,19 +1257,43 @@
 
   function openBackupsMenu(btn) {
     closeMenu();
-    var list = readBackups().map(function (b) {
+    if (!sync) { showBackups(btn, readBackups().map(function (b) {
       try { b.state = JSON.parse(b.data); } catch (e) {}
       return b;
-    }).filter(function (b) { return validState(b.state); });
+    }).filter(function (b) { return validState(b.state); }).map(function (b) {
+      b.count = b.state.projects.length;
+      b.names = b.state.projects.map(function (p) { return p.name || 'Sin nombre'; }).join(', ');
+      return b;
+    })); return; }
+    btn.disabled = true;
+    sync.snapshots().then(function (list) {
+      var now = appEl.querySelector('[data-action="backups"]');
+      btn.disabled = false;
+      if (now) { now.disabled = false; showBackups(now, list); }
+    }, function (e) { btn.disabled = false; toast(e.message); });
+  }
+
+  function restoreShared(b) {
+    if (!window.confirm('Todos verán los proyectos como estaban en esta copia (' + stampFmt.format(new Date(b.at)) + '). Antes se guarda una copia de cómo están ahora. ¿Restaurar?')) return;
+    sync.snapshot(b.id).then(function (projects) {
+      state = migrate({ version: DATA_VERSION, projects: projects });
+      ui.selectedId = null;
+      commit();
+      toast('Copia restaurada: ' + projects.length + (projects.length === 1 ? ' proyecto.' : ' proyectos.'));
+    }, function (e) { toast(e.message); });
+  }
+
+  function showBackups(btn, list) {
+    var canRestore = !sync || sync.isAdmin();
     popRoot.innerHTML = '<div class="menu backups-menu" role="dialog" aria-label="Copias automáticas">' +
-      '<p class="bk-note">Se guardan solas en este navegador. Para tener una fuera de él, usa Exportar.</p>' +
+      '<p class="bk-note">' + (!sync ? 'Se guardan solas en este navegador. Para tener una fuera de él, usa Exportar.' :
+        'Planner guarda una copia de todos los proyectos cada día que hay cambios.' + (canRestore ? '' : ' Un administrador puede restaurarlas.')) + '</p>' +
       (list.length ? '<ul class="bk-list">' + list.map(function (b, i) {
-        var n = b.state.projects.length;
-        var names = b.state.projects.map(function (p) { return p.name || 'Sin nombre'; }).join(', ');
+        var n = b.count;
         return '<li class="bk-row"><div class="bk-text"><span class="bk-when">' + esc(stampFmt.format(new Date(b.at))) + '</span>' +
-          '<span class="bk-meta truncate" title="' + esc(names) + '">' + n + (n === 1 ? ' proyecto' : ' proyectos') + ' · ' + esc(b.reason) + '</span></div>' +
-          '<button type="button" class="btn btn-sm bk-restore" data-i="' + i + '">Restaurar</button></li>';
-      }).join('') + '</ul>' : '<p class="bk-empty">Aún no hay copias. La primera se crea al volver a abrir Planner.</p>') + '</div>';
+          '<span class="bk-meta truncate" title="' + esc(b.names || '') + '">' + n + (n === 1 ? ' proyecto' : ' proyectos') + ' · ' + esc(b.reason) + '</span></div>' +
+          (canRestore ? '<button type="button" class="btn btn-sm bk-restore" data-i="' + i + '">Restaurar</button>' : '') + '</li>';
+      }).join('') + '</ul>' : '<p class="bk-empty">' + (sync ? 'Aún no hay copias. La primera se crea con los próximos cambios.' : 'Aún no hay copias. La primera se crea al volver a abrir Planner.') + '</p>') + '</div>';
     var menu = popRoot.firstChild;
     var r = btn.getBoundingClientRect();
     var mw = Math.min(340, window.innerWidth - 24);
@@ -1255,6 +1312,7 @@
       if (!it) return;
       var b = list[+it.dataset.i], prev = state;
       closeMenu();
+      if (sync) { restoreShared(b); return; }
       backupNow('Antes de restaurar');
       state = migrate(b.state);
       ui.selectedId = null;
@@ -1311,6 +1369,7 @@
       return;
     }
     var act = a.dataset.action;
+    if (sync && sync.onAction(a)) return;
     switch (act) {
       case 'view': ui.view = a.dataset.view; saveUi(); render(); appEl.querySelector('.main').scrollTop = 0; break;
       case 'new-project': newProject(a.dataset.status || null); break;
@@ -1448,6 +1507,7 @@
   });
 
   document.addEventListener('keydown', function (e) {
+    if (sync && !sync.isReady()) return;
     var typing = e.target.closest && e.target.closest('input,textarea,select,[contenteditable]');
     if (e.key === 'Escape' && !popRoot.firstChild && ui.selectedId && !typing) { closePanel(); }
     else if (!typing && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -1537,7 +1597,7 @@
 
   /* Sincronizar entre pestañas */
   window.addEventListener('storage', function (e) {
-    if (e.key === STORE_KEY && e.newValue) {
+    if (!sync && e.key === STORE_KEY && e.newValue) {
       try { var s = JSON.parse(e.newValue); if (validState(s)) { state = migrate(s); if (ui.selectedId && !getProject(ui.selectedId)) ui.selectedId = null; render(); } } catch (err) {}
     }
   });
@@ -1547,6 +1607,15 @@
     if (mq.addEventListener) mq.addEventListener('change', function () { if (!document.documentElement.dataset.theme) render(); });
   }
 
+  if (sync) {
+    sync.start({
+      root: appEl, esc: esc, toast: toast, render: render,
+      projects: function () { return state.projects; },
+      isBusy: function () { return !!popRoot.firstChild || !!dragId; },
+      reset: function () { closeMenu(); hideToast(); ui.selectedId = null; if (ui.view === 'users') ui.view = 'board'; }
+    });
+    return;
+  }
   save();
   render();
 })();

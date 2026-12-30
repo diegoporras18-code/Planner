@@ -22,6 +22,10 @@ Los datos se guardan automáticamente en el navegador (`localStorage`). Usa **Ex
 
 Atajos: `N` nuevo proyecto · `/` buscar · `Esc` cerrar panel.
 
-## Dónde quedan los datos
+## Versión compartida
+
+En [`worker/`](worker/README.md) está la versión con usuarios y base de datos, para que todo el equipo vea los mismos proyectos.
+
+## Dónde quedan los datos (versión sin usuarios)
 
 Los proyectos se guardan en el navegador de cada persona, no en GitHub. Las actualizaciones no los borran. Planner guarda además hasta 20 **copias automáticas** en ese navegador (una por día de uso, y antes de actualizar, importar, restaurar o eliminar un proyecto); se restauran desde la barra lateral. Si se borran los datos del navegador se pierden también las copias, así que conviene usar **Exportar** de vez en cuando.
