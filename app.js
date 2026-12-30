@@ -9,6 +9,11 @@
   var STORE_KEY = 'planner.v1';
   var UI_KEY = 'planner.ui';
   var THEME_KEY = 'planner.theme';
+  /* No cambiar estas claves: son las que conservan los datos entre actualizaciones */
+  var BACKUP_KEY = 'planner.backups';
+  var RESCUE_KEY = 'planner.rescue';
+  var DATA_VERSION = 3;
+  var MAX_BACKUPS = 20;
 
   var PROJECT_STATUSES = [
     { id: 'not_started', label: 'No ha empezado', tone: 'neutral' },
@@ -60,6 +65,8 @@
   var numFmt = new Intl.NumberFormat('es-CO', { maximumFractionDigits: 2 });
   var dateFmt = new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
   var longDateFmt = new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+
+  var stampFmt = new Intl.DateTimeFormat('es-CO', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
   function money(n) { return n == null ? '' : moneyFmt.format(n); }
 
@@ -216,6 +223,7 @@
     layers: '<path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/>',
     check: '<path d="m5 12 5 5 9-10"/>',
     arrowRight: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>',
     calendar: '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'
   };
 
@@ -299,20 +307,70 @@
   }
 
   function load() {
+    var raw = null;
     try {
-      var raw = localStorage.getItem(STORE_KEY);
+      raw = localStorage.getItem(STORE_KEY);
       if (raw) {
         var s = JSON.parse(raw);
-        if (validState(s)) return migrate(s);
+        if (validState(s)) {
+          if ((s.version || 1) < DATA_VERSION) addBackup(raw, 'Antes de actualizar Planner');
+          else if (!backedUpToday()) addBackup(raw, 'Copia diaria');
+          return migrate(s);
+        }
       }
-    } catch (e) { /* almacenamiento no disponible */ }
+    } catch (e) { /* almacenamiento no disponible o contenido dañado */ }
+    /* Si había algo que no se pudo leer, se aparta para no sobrescribirlo */
+    if (raw) { try { localStorage.setItem(RESCUE_KEY, raw); } catch (e) {} }
     return seed();
   }
 
-  var storageOk = true;
-  function save() {
+  /* Copias automáticas en este navegador, de la más reciente a la más antigua */
+
+  function readBackups() {
     try {
-      localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      var l = JSON.parse(localStorage.getItem(BACKUP_KEY));
+      return Array.isArray(l) ? l.filter(function (b) { return b && typeof b.at === 'number' && typeof b.data === 'string'; }) : [];
+    } catch (e) { return []; }
+  }
+
+  function writeBackups(list) {
+    while (list.length) {
+      try { localStorage.setItem(BACKUP_KEY, JSON.stringify(list)); return; }
+      catch (e) { list = list.slice(0, -1); }
+    }
+  }
+
+  function backedUpToday() {
+    var l = readBackups();
+    return !!l.length && toISO(new Date(l[0].at)) === todayISO();
+  }
+
+  function addBackup(data, reason) {
+    var l = readBackups();
+    if (l.length && l[0].data === data) return;
+    l.unshift({ at: Date.now(), reason: reason, data: data });
+    writeBackups(l.slice(0, MAX_BACKUPS));
+  }
+
+  function backupNow(reason) { addBackup(JSON.stringify(state), reason); }
+
+  var storageOk = true;
+  var askedPersist = false;
+  function save() {
+    /* Pide al navegador que no borre estos datos por su cuenta */
+    if (!askedPersist && navigator.storage && navigator.storage.persist) {
+      askedPersist = true;
+      navigator.storage.persist().catch(function () {});
+    }
+    try {
+      var data = JSON.stringify(state);
+      try { localStorage.setItem(STORE_KEY, data); }
+      catch (full) { /* sin espacio: los datos actuales van antes que las copias viejas */
+        var l = readBackups();
+        localStorage.removeItem(BACKUP_KEY);
+        localStorage.setItem(STORE_KEY, data);
+        writeBackups(l.slice(0, 3));
+      }
       storageOk = true;
     } catch (e) {
       if (storageOk) toast('No se pudo guardar en este navegador. Exporta tus datos para no perderlos.');
@@ -459,9 +517,10 @@
           '</ul>' +
         '</div>' +
         '<div class="side-footer">' +
+          '<button type="button" class="btn btn-ghost btn-sm side-backups" data-action="backups" aria-haspopup="dialog" aria-label="Copias automáticas" title="Ver y restaurar copias guardadas en este navegador">' + icon('history') + 'Copias automáticas</button>' +
+          '<button type="button" class="btn btn-ghost btn-icon" data-action="theme" aria-label="Cambiar tema claro u oscuro">' + icon(isDark() ? 'sun' : 'moon') + '</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="export" title="Descargar una copia de tus datos">' + icon('download') + 'Exportar</button>' +
           '<button type="button" class="btn btn-ghost btn-sm" data-action="import" title="Cargar datos desde un archivo">' + icon('upload') + 'Importar</button>' +
-          '<button type="button" class="btn btn-ghost btn-icon" data-action="theme" aria-label="Cambiar tema claro u oscuro">' + icon(isDark() ? 'sun' : 'moon') + '</button>' +
         '</div>' +
       '</aside>';
   }
@@ -927,6 +986,7 @@
     var idx = state.projects.findIndex(function (p) { return p.id === id; });
     if (idx === -1) return;
     var p = state.projects[idx];
+    backupNow('Antes de eliminar un proyecto');
     state.projects.splice(idx, 1);
     lastDeleted = { type: 'project', item: p };
     if (ui.selectedId === id) ui.selectedId = null;
@@ -1031,7 +1091,8 @@
         var s = JSON.parse(reader.result);
         if (!validState(s)) throw new Error('formato');
         var prev = state;
-        state = s;
+        backupNow('Antes de importar');
+        state = migrate(s);
         ui.selectedId = null;
         commit();
         toast(s.projects.length + ' proyectos importados.', 'Deshacer', function () { state = prev; commit(); });
@@ -1161,6 +1222,50 @@
     });
   }
 
+  function openBackupsMenu(btn) {
+    closeMenu();
+    var list = readBackups().map(function (b) {
+      try { b.state = JSON.parse(b.data); } catch (e) {}
+      return b;
+    }).filter(function (b) { return validState(b.state); });
+    popRoot.innerHTML = '<div class="menu backups-menu" role="dialog" aria-label="Copias automáticas">' +
+      '<p class="bk-note">Se guardan solas en este navegador. Para tener una fuera de él, usa Exportar.</p>' +
+      (list.length ? '<ul class="bk-list">' + list.map(function (b, i) {
+        var n = b.state.projects.length;
+        var names = b.state.projects.map(function (p) { return p.name || 'Sin nombre'; }).join(', ');
+        return '<li class="bk-row"><div class="bk-text"><span class="bk-when">' + esc(stampFmt.format(new Date(b.at))) + '</span>' +
+          '<span class="bk-meta truncate" title="' + esc(names) + '">' + n + (n === 1 ? ' proyecto' : ' proyectos') + ' · ' + esc(b.reason) + '</span></div>' +
+          '<button type="button" class="btn btn-sm bk-restore" data-i="' + i + '">Restaurar</button></li>';
+      }).join('') + '</ul>' : '<p class="bk-empty">Aún no hay copias. La primera se crea al volver a abrir Planner.</p>') + '</div>';
+    var menu = popRoot.firstChild;
+    var r = btn.getBoundingClientRect();
+    var mw = Math.min(340, window.innerWidth - 24);
+    menu.style.width = mw + 'px';
+    var mh = menu.offsetHeight, top = r.top - mh - 6;
+    if (top < 12) top = Math.max(12, Math.min(r.bottom + 6, window.innerHeight - mh - 12));
+    menu.style.left = Math.max(12, Math.min(r.left, window.innerWidth - mw - 12)) + 'px';
+    menu.style.top = top + 'px';
+    popAnchor = btn;
+    btn.setAttribute('aria-expanded', 'true');
+    menu.tabIndex = -1;
+    (menu.querySelector('.bk-restore') || menu).focus();
+
+    menu.addEventListener('click', function (e) {
+      var it = e.target.closest('.bk-restore');
+      if (!it) return;
+      var b = list[+it.dataset.i], prev = state;
+      closeMenu();
+      backupNow('Antes de restaurar');
+      state = migrate(b.state);
+      ui.selectedId = null;
+      commit();
+      toast('Copia restaurada: ' + state.projects.length + (state.projects.length === 1 ? ' proyecto.' : ' proyectos.'), 'Deshacer', function () { state = prev; commit(); });
+    });
+    menu.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); var a = popAnchor; closeMenu(); if (a) a.focus(); }
+    });
+  }
+
   function closeMenu() {
     if (popAnchor) popAnchor.removeAttribute('aria-expanded');
     popAnchor = null;
@@ -1238,6 +1343,7 @@
         break;
       }
       case 'delete-task': deleteTask(a.dataset.id, a.dataset.task); break;
+      case 'backups': if (popAnchor === a) closeMenu(); else openBackupsMenu(a); break;
       case 'export': exportData(); break;
       case 'import': document.getElementById('import-file').click(); break;
       case 'theme': toggleTheme(); break;
@@ -1432,7 +1538,7 @@
   /* Sincronizar entre pestañas */
   window.addEventListener('storage', function (e) {
     if (e.key === STORE_KEY && e.newValue) {
-      try { var s = JSON.parse(e.newValue); if (validState(s)) { state = s; if (ui.selectedId && !getProject(ui.selectedId)) ui.selectedId = null; render(); } } catch (err) {}
+      try { var s = JSON.parse(e.newValue); if (validState(s)) { state = migrate(s); if (ui.selectedId && !getProject(ui.selectedId)) ui.selectedId = null; render(); } } catch (err) {}
     }
   });
 

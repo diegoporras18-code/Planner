@@ -21,3 +21,7 @@ Los datos se guardan automáticamente en el navegador (`localStorage`). Usa **Ex
 - Borrar con opción de deshacer, tema claro/oscuro, vista adaptada a móvil.
 
 Atajos: `N` nuevo proyecto · `/` buscar · `Esc` cerrar panel.
+
+## Dónde quedan los datos
+
+Los proyectos se guardan en el navegador de cada persona, no en GitHub. Las actualizaciones no los borran. Planner guarda además hasta 20 **copias automáticas** en ese navegador (una por día de uso, y antes de actualizar, importar, restaurar o eliminar un proyecto); se restauran desde la barra lateral. Si se borran los datos del navegador se pierden también las copias, así que conviene usar **Exportar** de vez en cuando.
